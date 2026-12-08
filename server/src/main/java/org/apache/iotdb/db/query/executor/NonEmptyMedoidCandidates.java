@@ -62,7 +62,7 @@ public final class NonEmptyMedoidCandidates {
       return result;
     }
     for (int i = (int) Math.ceil(page.getMinTimestamp() * 1.0 / length);
-        i < Math.floor(page.getMaxTimestamp() * 1.0 / length);
+        (long) i * length + (length - 1L) <= page.getMaxTimestamp();
         i++) {
       double[] seq = new double[length];
       for (int j = 0; j < length; j++)

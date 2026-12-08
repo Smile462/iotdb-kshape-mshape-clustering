@@ -319,7 +319,7 @@ public class KshapeMExecutor {
           continue;
         }
         for (int i = (int) (Math.ceil(batchData.getMinTimestamp() * 1.0 / l));
-            i < Math.floor(batchData.getMaxTimestamp() * 1.0 / l);
+            (long) i * l + (l - 1L) <= batchData.getMaxTimestamp();
             i++) {
           double[] _seq = new double[l];
           for (int j = 0; j < l; j++) {
@@ -532,7 +532,7 @@ public class KshapeMExecutor {
           continue;
         }
         for (int i = (int) (Math.ceil(batchData.getMinTimestamp() * 1.0 / l));
-            i < Math.floor(batchData.getMaxTimestamp() * 1.0 / l);
+            (long) i * l + (l - 1L) <= batchData.getMaxTimestamp();
             i++) {
           double[] _seq = new double[l];
           for (int j = 0; j < l; j++) {
