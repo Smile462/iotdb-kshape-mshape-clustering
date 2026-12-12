@@ -221,12 +221,15 @@ public class KshapeMExecutor {
           }
         }
       }
+    // Same query-entry boundary as JournalSelection, including overlap repair.
+    MetadataTiming timing = new MetadataTiming(System.nanoTime() - journalRequestStart);
     System.out.println("Page num:" + curIndex);
     System.out.println("Filtered Page num:" + statisticsList.size());
 
     if (statisticsList.isEmpty()) throw new IOException("Page query has no eligible metadata");
     // merge
     startTime = System.currentTimeMillis();
+    timing.startMerge();
     double[][] edCentroids = statisticsList.get(0).clone().edCentroids;
     double[] edDeltas = statisticsList.get(0).edDeltas.clone();
     int[] edCounts = statisticsList.get(0).edCounts.clone();
@@ -236,7 +239,9 @@ public class KshapeMExecutor {
       for (int j = 0; j < curStatistic.edCentroids.length; j++) {
         if (curStatistic.edCounts[j] == 0) continue;
         // find the nearest centroid
+        long matchStart = System.nanoTime();
         int nearestIdx = findNearestCentroid(curStatistic.edCentroids[j], edCentroids);
+        timing.matchedSince(matchStart);
         if (nearestIdx != -1) {
           // merge the centroid
           for (int u = 0; u < l; u++)
@@ -265,7 +270,9 @@ public class KshapeMExecutor {
             merged[j] = curHeadExtraPoints[j] + statisticsList.get(i - 1).tailExtraPoints[j];
           }
         merged = MathUtils._zscore(merged);
+        long matchStart = System.nanoTime();
         int nearestIdx = findNearestCentroid(merged, edCentroids);
+        timing.matchedSince(matchStart);
         if (nearestIdx != -1) {
           // merge the centroid
           for (int u = 0; u < l; u++)
@@ -278,12 +285,16 @@ public class KshapeMExecutor {
       }
     }
 
+    timing.endMerge();
     mergeTimeCost = System.currentTimeMillis() - startTime;
 
     System.out.println("Split time cost: " + splitTimeCost);
     System.out.println("Merge time cost: " + mergeTimeCost);
 
-    OverlapStatistics.mergeM(overlap, edCentroids, edCounts);
+    // The Page-M overlap update follows the legacy split/merge log messages.
+    timing.startMerge();
+    OverlapStatistics.mergeM(overlap, edCentroids, edCounts, timing);
+    timing.endMerge();
 
     SeriesReader tmpSeriesReader =
         new SeriesReader(
@@ -368,8 +379,9 @@ public class KshapeMExecutor {
         resultDataSet.putRecord(record);
       }
     }
-    System.out.println("Total time cost: " + (System.currentTimeMillis() - totalStartTime) + "ms");
-    pageSafety.report(statisticsList, ifUnseq);
+    long totalTimeCost = System.currentTimeMillis() - totalStartTime;
+    System.out.println("Total time cost: " + totalTimeCost + "ms");
+    pageSafety.report(statisticsList, ifUnseq, timing, context.getQueryId(), totalTimeCost);
     return resultDataSet;
   }
 
@@ -449,8 +461,10 @@ public class KshapeMExecutor {
             (batch, statistics, start, end, next) ->
                 updateByIter(batch.getBatchDataIterator(), statistics, start, end, next));
     if (statisticsList.isEmpty()) throw new IOException("Q has no selected metadata");
+    MetadataTiming timing = new MetadataTiming(journal.selectionNanos);
     // 全局合并（与 executePageKshapeM 完全一致）
     startTime = System.currentTimeMillis();
+    timing.startMerge();
     double[][] edCentroids = new double[statisticsList.get(0).edCentroids.length][l];
     for (int i = 0; i < statisticsList.get(0).edCentroids.length; i++) {
       edCentroids[i] = statisticsList.get(0).edCentroids[i].clone();
@@ -462,7 +476,9 @@ public class KshapeMExecutor {
       Statistics curStatistic = statisticsList.get(i);
       for (int j = 0; j < curStatistic.edCentroids.length; j++) {
         if (curStatistic.edCounts[j] == 0) continue;
+        long matchStart = System.nanoTime();
         int nearestIdx = findNearestCentroid(curStatistic.edCentroids[j], edCentroids);
+        timing.matchedSince(matchStart);
         if (nearestIdx != -1) {
           for (int u = 0; u < l; u++)
             edCentroids[nearestIdx][u] =
@@ -477,7 +493,9 @@ public class KshapeMExecutor {
           journal.overlap == null ? JournalSelection.boundarySequence(statisticsList, i, l) : null;
       if (merged != null) {
         merged = MathUtils._zscore(merged);
+        long matchStart = System.nanoTime();
         int nearestIdx = findNearestCentroid(merged, edCentroids);
+        timing.matchedSince(matchStart);
         if (nearestIdx != -1) {
           for (int u = 0; u < l; u++)
             edCentroids[nearestIdx][u] =
@@ -488,7 +506,8 @@ public class KshapeMExecutor {
       }
     }
 
-    OverlapStatistics.mergeM(journal.overlap, edCentroids, edCounts);
+    OverlapStatistics.mergeM(journal.overlap, edCentroids, edCounts, timing);
+    timing.endMerge();
 
     // 获取 chunkMetadataList 用于采样
     SeriesReader tmpSeriesReader =
@@ -583,8 +602,9 @@ public class KshapeMExecutor {
         resultDataSet.putRecord(record);
       }
     }
-    System.out.println("Total time cost: " + (System.currentTimeMillis() - totalStartTime) + "ms");
-    journal.report();
+    long totalTimeCost = System.currentTimeMillis() - totalStartTime;
+    System.out.println("Total time cost: " + totalTimeCost + "ms");
+    journal.report(timing, context.getQueryId(), totalTimeCost);
     return resultDataSet;
   }
 

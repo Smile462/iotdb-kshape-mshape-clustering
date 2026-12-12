@@ -314,7 +314,7 @@ public final class JournalSelection {
     return units;
   }
 
-  void report() {
+  void report(MetadataTiming timing, long queryId, long totalTimeCost) {
     if (memoryThread != null) {
       memoryStop = true;
       try {
@@ -349,8 +349,6 @@ public final class JournalSelection {
             + outside
             + ",\"estimated_selected_payload_bytes\":"
             + payload
-            + ",\"selection_seconds\":"
-            + (selectionNanos / 1e9)
             + ",\"candidate_seconds\":"
             + (candidateNanos / 1e9)
             + ",\"candidate_count\":"
@@ -367,6 +365,7 @@ public final class JournalSelection {
             + directPeak
             + ",\"jvm_memory_scope\":\"selection_and_solver_only; process probe covers full request\",\"engine_query_seconds\":"
             + ((System.nanoTime() - started) / 1e9)
+            + timing.fields(queryId, totalTimeCost)
             + "}");
   }
 }

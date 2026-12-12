@@ -36,7 +36,9 @@ public final class PageSafety {
     return s;
   }
 
-  void report(List<Statistics> units, List<Boolean> corrected) {
+  void report(
+      List<Statistics> units, List<Boolean> corrected, MetadataTiming timing,
+      long queryId, long totalTimeCost) {
     int correctionCount = 0;
     for (boolean value : corrected) if (value) correctionCount++;
     System.out.println(
@@ -50,6 +52,7 @@ public final class PageSafety {
             + (correctionCount + overlapCorrections)
             + ",\"query_build_chunk_calls\":0,\"raw_points\":-1,\"represented_subsequences\":-1,\"counter_scope\":\"legacy Page counters unavailable; no inferred coverage claims\",\"engine_query_seconds\":"
             + ((System.nanoTime() - started) / 1e9)
+            + timing.fields(queryId, totalTimeCost)
             + "}");
   }
 }

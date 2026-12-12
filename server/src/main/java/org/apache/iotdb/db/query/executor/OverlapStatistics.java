@@ -318,11 +318,15 @@ final class OverlapStatistics {
     return copy;
   }
 
-  static void mergeK(Selection selection, double[][] centers, double[][][] matrices, int[] counts) {
+  static void mergeK(
+      Selection selection, double[][] centers, double[][][] matrices, int[] counts,
+      MetadataTiming timing) {
     if (selection == null) return;
     for (double[] raw : selection.sequences) {
       double[] value = MathUtils._zscore(raw);
+      long matchStart = System.nanoTime();
       int cluster = nearest(value, centers, counts);
+      timing.matchedSince(matchStart);
       if (counts[cluster] == 0) centers[cluster] = value.clone();
       for (int u = 0; u < value.length; u++)
         for (int v = 0; v < value.length; v++) matrices[cluster][u][v] += value[u] * value[v];
@@ -330,11 +334,14 @@ final class OverlapStatistics {
     }
   }
 
-  static void mergeM(Selection selection, double[][] centers, int[] counts) {
+  static void mergeM(
+      Selection selection, double[][] centers, int[] counts, MetadataTiming timing) {
     if (selection == null) return;
     for (double[] raw : selection.sequences) {
       double[] value = MathUtils._zscore(raw);
+      long matchStart = System.nanoTime();
       int cluster = nearest(value, centers, counts);
+      timing.matchedSince(matchStart);
       for (int u = 0; u < value.length; u++)
         centers[cluster][u] =
             (centers[cluster][u] * counts[cluster] + value[u]) / (counts[cluster] + 1);
