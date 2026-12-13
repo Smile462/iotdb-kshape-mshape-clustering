@@ -31,6 +31,7 @@ import org.apache.iotdb.db.query.dataset.ListDataSet;
 import org.apache.iotdb.db.query.reader.chunk.MemChunkLoader;
 import org.apache.iotdb.db.query.reader.series.IAggregateReader;
 import org.apache.iotdb.db.query.reader.series.SeriesAggregateReader;
+import org.apache.iotdb.db.query.reader.series.SeriesRawDataBatchReader;
 import org.apache.iotdb.tsfile.common.conf.TSFileConfig;
 import org.apache.iotdb.tsfile.common.conf.TSFileDescriptor;
 import org.apache.iotdb.tsfile.file.metadata.ChunkMetadata;
@@ -227,70 +228,14 @@ public class KshapeExecutor {
     // merge
     startTime = System.currentTimeMillis();
     timing.startMerge();
-    double[][][] sumMatrices = statisticsList.get(0).clone().sumMatrices;
-    double[][] centroids = statisticsList.get(0).clone().centroids;
-    double[] deltas = statisticsList.get(0).deltas.clone();
-    int[] counts = new int[k];
-    for (int i = 0; i < k; i++)
-      counts[i] = MathUtils.clusterMemberNum(statisticsList.get(0).idx, i);
-
-    for (int i = 1; i < statisticsList.size(); i++) {
-      Statistics curStatistic = statisticsList.get(i);
-
-      for (int j = 0; j < curStatistic.centroids.length; j++) {
-        if (overlap != null && MathUtils.clusterMemberNum(curStatistic.idx, j) == 0) continue;
-        // find the nearest centroid
-        long matchStart = System.nanoTime();
-        int nearestIdx = findNearestCentroid(curStatistic.centroids[j], centroids);
-        timing.matchedSince(matchStart);
-        if (nearestIdx != -1) {
-          // merge the sumMatrix
-          for (int u = 0; u < l; ++u)
-            for (int v = 0; v < l; ++v)
-              sumMatrices[nearestIdx][u][v] += curStatistic.sumMatrices[j][u][v];
-          int curCnt = MathUtils.clusterMemberNum(curStatistic.idx, j);
-          // update the centroid
-          for (int u = 0; u < l; ++u)
-            centroids[nearestIdx][u] =
-                (centroids[nearestIdx][u] * counts[nearestIdx]
-                        + curStatistic.centroids[j][u] * curCnt)
-                    / (counts[nearestIdx] + curCnt);
-
-          counts[nearestIdx] += curCnt;
-        }
-      }
-
-      double[] overlapSequence = null; // Unique overlap fragments are merged once below.
-      double[] curHeadExtraPoints = curStatistic.headExtraPoints;
-      boolean complementaryFlag = false;
-      for (double v : curHeadExtraPoints)
-        if (v != 0) {
-          complementaryFlag = true;
-          break;
-        }
-
-      if (overlap != null) complementaryFlag = overlapSequence != null;
-      if (complementaryFlag) {
-        double[] merged = overlap == null ? new double[l] : overlapSequence;
-        if (overlap == null)
-          for (int j = 0; j < l; j++) {
-            merged[j] = curHeadExtraPoints[j] + statisticsList.get(i - 1).tailExtraPoints[j];
-          }
-        merged = MathUtils._zscore(merged);
-        long matchStart = System.nanoTime();
-        int nearestIdx = findNearestCentroid(merged, centroids);
-        timing.matchedSince(matchStart);
-        if (nearestIdx != -1) {
-          // merge the sumMatrix
-          for (int u = 0; u < l; ++u)
-            for (int v = 0; v < l; ++v) sumMatrices[nearestIdx][u][v] += merged[u] * merged[v];
-
-          counts[nearestIdx] += 1;
-        }
-      }
+    KShapeMerge merge = new KShapeMerge(k, l, timing);
+    if (!merge.merge(statisticsList, overlap, true)) {
+      rebuild(
+          merge, seriesPath, measurements, tsDataType, timeFilter, startTimeBound, endTimeBound);
     }
-
-    OverlapStatistics.mergeK(overlap, centroids, sumMatrices, counts, timing);
+    merge.validate();
+    double[][] centroids = merge.centers;
+    double[][][] sumMatrices = merge.matrices;
     timing.endMerge();
 
     for (int i = 0; i < k; i++) {
@@ -391,65 +336,19 @@ public class KshapeExecutor {
                 updateByIter(batch.getBatchDataIterator(), statistics, start, end, next));
     if (statisticsList.isEmpty()) throw new IOException("Q has no selected metadata");
     MetadataTiming timing = new MetadataTiming(journal.selectionNanos);
-    // ========== 全局合并（与原来完全一致） ==========
+    // Global K-Shape merge.
     startTime = System.currentTimeMillis();
     timing.startMerge();
-
-    double[][][] sumMatrices = new double[k][l][l];
-    for (int i = 0; i < k; i++) {
-      for (int j = 0; j < l; j++) {
-        sumMatrices[i][j] = statisticsList.get(0).sumMatrices[i][j].clone();
-      }
+    KShapeMerge merge = new KShapeMerge(k, l, timing);
+    if (!merge.merge(statisticsList, journal.overlap, false)) {
+      journal.raw +=
+          rebuild(
+              merge, seriesPath, measurements, tsDataType, timeFilter, startTimeBound, endTimeBound);
+      journal.represented = Arrays.stream(merge.counts).sum();
     }
-    double[][] centroids = new double[k][l];
-    for (int i = 0; i < k; i++) {
-      centroids[i] = statisticsList.get(0).centroids[i].clone();
-    }
-    double[] deltas = statisticsList.get(0).deltas.clone();
-    int[] counts = new int[k];
-    for (int i = 0; i < k; i++) {
-      counts[i] = MathUtils.clusterMemberNum(statisticsList.get(0).idx, i);
-    }
-
-    for (int i = 1; i < statisticsList.size(); i++) {
-      Statistics curStatistic = statisticsList.get(i);
-
-      for (int j = 0; j < curStatistic.centroids.length; j++) {
-        if (MathUtils.clusterMemberNum(curStatistic.idx, j) == 0) continue;
-        long matchStart = System.nanoTime();
-        int nearestIdx = findNearestCentroid(curStatistic.centroids[j], centroids);
-        timing.matchedSince(matchStart);
-        if (nearestIdx != -1) {
-          for (int u = 0; u < l; ++u)
-            for (int v = 0; v < l; ++v)
-              sumMatrices[nearestIdx][u][v] += curStatistic.sumMatrices[j][u][v];
-
-          int curCnt = MathUtils.clusterMemberNum(curStatistic.idx, j);
-          for (int u = 0; u < l; ++u)
-            centroids[nearestIdx][u] =
-                (centroids[nearestIdx][u] * counts[nearestIdx]
-                        + curStatistic.centroids[j][u] * curCnt)
-                    / (counts[nearestIdx] + curCnt);
-          counts[nearestIdx] += curCnt;
-        }
-      }
-
-      double[] merged =
-          journal.overlap == null ? JournalSelection.boundarySequence(statisticsList, i, l) : null;
-      if (merged != null) {
-        merged = MathUtils._zscore(merged);
-        long matchStart = System.nanoTime();
-        int nearestIdx = findNearestCentroid(merged, centroids);
-        timing.matchedSince(matchStart);
-        if (nearestIdx != -1) {
-          for (int u = 0; u < l; ++u)
-            for (int v = 0; v < l; ++v) sumMatrices[nearestIdx][u][v] += merged[u] * merged[v];
-          counts[nearestIdx] += 1;
-        }
-      }
-    }
-
-    OverlapStatistics.mergeK(journal.overlap, centroids, sumMatrices, counts, timing);
+    merge.validate();
+    double[][] centroids = merge.centers;
+    double[][][] sumMatrices = merge.matrices;
     timing.endMerge();
 
     for (int i = 0; i < k; i++) {
@@ -470,6 +369,27 @@ public class KshapeExecutor {
     System.out.println("Total time cost: " + totalTimeCost + "ms");
     journal.report(timing, context.getQueryId(), totalTimeCost);
     return resultDataSet;
+  }
+
+  private long rebuild(
+      KShapeMerge merge,
+      PartialPath path,
+      Set<String> measurements,
+      TSDataType type,
+      Filter timeFilter,
+      long from,
+      long to)
+      throws StorageEngineException, QueryProcessException, IOException {
+    QueryDataSource data =
+        QueryResourceManager.getInstance().getQueryDataSource(path, context, timeFilter, true);
+    SeriesRawDataBatchReader reader =
+        new SeriesRawDataBatchReader(
+            path, measurements, type, context, data, timeFilter, null, null, true);
+    try {
+      return merge.rebuild(reader, from, to);
+    } finally {
+      reader.close();
+    }
   }
 
   private int findNearestCentroid(double[] centroid, double[][] centroids) {
